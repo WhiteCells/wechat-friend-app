@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="brand" x1="12" y1="6" x2="52" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#16c76d"/>
+      <stop offset="1" stop-color="#049651"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="10" y1="4" x2="54" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="0.6" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 品牌圆角底 -->
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#brand)"/>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#sheen)"/>
+
+  <!-- 人物剪影：头 + 肩 -->
+  <circle cx="25" cy="24" r="7.6" fill="#ffffff"/>
+  <path d="M13.2 45.5c0-6.5 5.3-11.8 11.8-11.8s11.8 5.3 11.8 11.8z" fill="#ffffff"/>
+
+  <!-- 加号 -->
+  <rect x="43.35" y="30.4" width="5.2" height="18" rx="2.6" fill="#ffffff"/>
+  <rect x="37.2" y="36.4" width="17.5" height="5.2" rx="2.6" fill="#ffffff"/>
+</svg>

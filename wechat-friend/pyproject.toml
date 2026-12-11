@@ -1,0 +1,44 @@
+[project]
+name = "wechat-friend"
+version = "0.1.0"
+description = "微信好友通讯录桌面应用（PySide6）"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28.0",
+    "numpy>=1.26",
+    "opencv-python>=4.10",
+    "pillow>=13.0.0",
+    "pyside6>=6.12.1",
+    "rapidocr-onnxruntime>=1.4.4",
+    "uiautomation>=2.0.29",
+]
+
+[project.scripts]
+wechat-friend = "wechat_friend:main"
+wechat-friend-locate = "wechat_friend.vision:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22.3",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 115
+target-version = "py312"
+extend-exclude = [".venv", "screenshot"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+

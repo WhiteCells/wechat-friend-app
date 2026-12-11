@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#10221d" />
+    <meta
+      name="description"
+      content="KeyGate 机器授权控制台：一机一码绑定、设备占线监控、管理员解绑与登录前授权校验。"
+    />
+    <title>KeyGate · 机器授权控制台</title>
+    <script>
+      try {
+        const stored = localStorage.getItem('keygate.theme-mode')
+        const dark =
+          stored === 'dark' ||
+          (stored !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+        document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+      } catch {
+        // The app will apply the default theme on mount.
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

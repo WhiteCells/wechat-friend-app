@@ -1,0 +1,1 @@
+"""Machine-bound activation service."""
