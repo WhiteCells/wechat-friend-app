@@ -39,6 +39,8 @@
 │   ├── examples/client_demo.py       # 零依赖客户端协议示例
 │   ├── scripts/init_mysql.sql        # 原生 MySQL 数据库/账号初始化
 │   ├── tests/                        # 18 个 MySQL 后端业务测试
+│   ├── Dockerfile                    # uv 多阶段构建、非 root 运行
+│   ├── .dockerignore
 │   ├── pyproject.toml
 │   └── uv.lock
 ├── frontend/                         # React 管理控制台
@@ -53,6 +55,9 @@
 │   │   ├── test/                     # 9 个前端测试
 │   │   ├── astryx-themes.ts          # Astryx Neutral 主题注册
 │   │   └── utils/
+│   ├── Dockerfile                    # Node 构建 + Nginx 静态服务
+│   ├── nginx.conf                    # SPA 回退与 /api 反向代理
+│   ├── .dockerignore
 │   ├── vite.config.ts
 │   └── package.json
 ├── wechat-friend/                    # 现有 PySide6 授权客户端
@@ -63,32 +68,89 @@
 │   │       ├── license_worker.py     # 启动与开始执行前的后台授权复核
 │   │       └── app.py                # 未授权不创建 MainWindow
 │   └── tests/test_licensing.py       # 客户端授权流程测试
-├── docker/mysql/init/                # Docker 测试库初始化
-├── compose.yml                       # MySQL 8.4 开发实例
+├── docker/mysql/init/
+│   └── 01-test-databases.sh          # 首次初始化数据卷时创建测试库并授权
+├── compose.yml                       # MySQL + FastAPI 后端 + Nginx 前端
+├── .env.example                      # Compose 环境变量模板（复制为 .env）
+├── .gitattributes                    # 容器内脚本/Dockerfile 强制 LF 换行
 └── README.md
 ```
 
 ## 快速启动
 
-前置环境：MySQL 8.0+（推荐 8.4）、Python 3.12+、[uv](https://docs.astral.sh/uv/)、Node.js 20+、npm。
+前置环境：Docker Desktop / Docker Engine 24+ 与 Compose v2（推荐 v2.24+），或本地 MySQL 8.0+（推荐 8.4）、Python 3.12+、[uv](https://docs.astral.sh/uv/)、Node.js 20+、npm。
 
-### 1. 准备 MySQL
-
-**方式 A：Docker Compose（推荐）**
+### 一键启动全栈（Docker Compose，推荐）
 
 ```powershell
-docker compose up -d mysql
+Copy-Item .env.example .env
+# 首次部署先改 .env：MySQL 密码、管理员密码、两个密钥（生成方式见 .env 注释）
+docker compose config --quiet   # 只校验变量与语法，不启动容器
+docker compose up -d --build
 docker compose ps
 ```
 
-该命令会创建：
+Compose 会启动三个服务：
 
-- 业务库：`activation_service`
-- 测试库：`activation_service_test`
-- 账号：`activation_app / activation_app_password`
-- 端口：`127.0.0.1:3306`
+| 服务 | 地址 | 说明 |
+| --- | --- | --- |
+| `frontend` | <http://127.0.0.1:8080> | Nginx 静态资源 + `/api` 反向代理 |
+| `backend` | <http://127.0.0.1:8000> | FastAPI；Swagger 在 `/docs` |
+| `mysql` | `127.0.0.1:3306` | MySQL 8.4，只绑定本机回环地址 |
 
-**方式 B：已有原生 MySQL 8.4**
+启动顺序由健康检查串联，首次启动约需 30–60 秒：
+
+1. `mysql` 按 `MYSQL_*` 建库建账号；**首次创建数据卷**时执行 `docker/mysql/init/01-test-databases.sh`，额外创建测试库并授权给应用账号；
+2. `mysql` 健康后 `backend` 启动，自动建表并创建首个管理员；
+3. `backend` 健康后 `frontend` 启动，`/api/` 反代到 `backend:8000`。
+
+启动后：
+
+- 管理前端：<http://127.0.0.1:8080>（`/healthz` 为 Nginx 健康探针）
+- 后端健康检查：<http://127.0.0.1:8000/api/v1/health>
+- 前端构建期写入 `VITE_API_BASE_URL=/api/v1`，浏览器只访问前端端口，`/api/` 由 Nginx 同源转发；因此 Compose 部署下浏览器侧不涉及跨域。
+- 客户端授权地址仍填写**直连后端**：`http://127.0.0.1:8000/api/v1`（若前面加了 HTTPS 反代，则填反代地址）。
+- 生产部署前必须修改 `.env` 中的默认密码与密钥；`APP_ENVIRONMENT=production` 时后端会拒绝默认凭据启动。
+
+#### 日常运维命令
+
+| 目的 | 命令 |
+| --- | --- |
+| 查看状态 / 健康 | `docker compose ps` |
+| 跟踪后端日志 | `docker compose logs -f backend` |
+| 只重启后端 | `docker compose up -d --force-recreate backend` |
+| 改代码后重建镜像 | `docker compose up -d --build backend frontend` |
+| 忽略缓存重建 | `docker compose build --no-cache backend` |
+| 进 MySQL 执行 SQL | `docker compose exec mysql mysql -u root -p"$env:MYSQL_ROOT_PASSWORD" activation_service` |
+| 停止并保留数据 | `docker compose down` |
+| 停止并清空数据卷 | `docker compose down -v`（激活码与绑定关系全部丢失） |
+
+备份与恢复 MySQL 数据卷：
+
+```powershell
+docker compose exec mysql sh -c 'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction activation_service' > backup.sql
+Get-Content .\backup.sql -Raw | docker compose exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" activation_service'
+```
+
+#### 排障速查
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| `frontend` 长时间停在 `Created` | 它在等 `backend` 健康；`docker compose logs backend` 看真实原因 |
+| 后端启动即退出，日志含「生产环境必须修改 …」 | `APP_ENVIRONMENT=production` 但仍是默认密码/密钥，改 `.env` |
+| 后端日志 `Access denied for user` | `.env` 改了 `MYSQL_PASSWORD` 但数据卷里是旧密码：`down -v` 重建，或手动 `ALTER USER` |
+| 前端 `/api/` 返回 502 | `backend` 未就绪或崩溃，先看 `docker compose ps` 与后端日志 |
+| 改密码后仍能用旧密码登录 | 管理员只在首次建库时创建，改密需删除数据卷或手动更新 `admins` 表 |
+| 测试库不存在 | 初始化脚本只在空数据卷执行；`down -v` 后重来，或按 `backend/scripts/init_mysql.sql` 手动建 |
+| 端口冲突 | 改 `.env` 里的 `FRONTEND_PORT`、`BACKEND_PORT`、`MYSQL_PORT` |
+| 数据库密码含 `@ : / # ?` 导致连不上 | `APP_DATABASE_URL` 需 URL 编码；推荐直接用 `secrets.token_urlsafe` 生成 URL 安全密码 |
+
+> 修改 `docker/mysql/init/` 下的初始化脚本后，必须先 `docker compose down -v` 才会重新执行。
+> Windows 上请确认脚本以 LF 换行保存（仓库已用 `.gitattributes` 固定）。
+
+### 本地开发：准备 MySQL
+
+**使用原生 MySQL 8.4**
 
 ```powershell
 Get-Content .\backend\scripts\init_mysql.sql -Raw | mysql -u root -p
@@ -99,7 +161,7 @@ Get-Content .\backend\scripts\init_mysql.sql -Raw | mysql -u root -p
 
 数据库字符集使用 `utf8mb4`，排序规则为 `utf8mb4_0900_ai_ci`。
 
-### 2. 后端
+### 本地开发：后端
 
 ```powershell
 cd backend
@@ -117,7 +179,7 @@ uv run uvicorn app.main:app --reload --port 8000
 > 部署前必须在 `.env` 中修改 MySQL 密码、`APP_ADMIN_PASSWORD`、`APP_JWT_SECRET` 与
 > `APP_LICENSE_TOKEN_SECRET`。修改管理员密码只对首次初始化的数据库生效。
 
-### 3. 管理前端
+### 本地开发：管理前端
 
 ```powershell
 cd frontend
@@ -132,7 +194,7 @@ npm run dev
 如需连接其他后端地址，复制 `.env.example` 为 `.env.local` 并修改
 `VITE_API_BASE_URL`。
 
-### 4. 启动授权客户端
+### 本地开发：启动授权客户端
 
 先在管理前端「激活码」页面创建一枚激活码，然后：
 
@@ -310,21 +372,60 @@ Authorization: Bearer <admin_access_token>
 
 ## 环境变量
 
-后端配置均使用 `APP_` 前缀，完整示例见 `backend/.env.example`。
+环境变量分三层：根目录 `.env` 由 Compose 读取（编排参数 + 透传给容器的 `APP_*`），
+后端自身配置统一使用 `APP_` 前缀（模板见 `backend/.env.example`），前端只有一个构建期变量。
+改了 `.env` 后需要 `docker compose up -d` 让容器重建生效；只有构建期变量才需要 `--build`。
+
+### Compose 编排层（根目录 `.env`）
+
+模板见 `.env.example`，全部变量都有开发兜底值，只有真正需要时才改。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `APP_DATABASE_URL` | `mysql+aiomysql://activation_app:activation_app_password@127.0.0.1:3306/activation_service?charset=utf8mb4` | MySQL 异步连接 |
-| `APP_ADMIN_USERNAME` | `admin` | 首次启动创建的管理员账号 |
-| `APP_ADMIN_PASSWORD` | `Admin@12345` | 初始管理员密码 |
-| `APP_JWT_SECRET` | 开发占位值 | 管理端 JWT 签名密钥 |
-| `APP_LICENSE_TOKEN_SECRET` | 开发占位值 | 客户端 License Token 独立签名密钥 |
-| `APP_ADMIN_TOKEN_EXPIRE_MINUTES` | `120` | 管理端登录有效期 |
-| `APP_LICENSE_TOKEN_EXPIRE_MINUTES` | `5` | 客户端授权凭证有效期 |
-| `APP_ONLINE_THRESHOLD_SECONDS` | `300` | 在线判定窗口 |
-| `APP_CORS_ORIGINS` | 本地 Vite 地址 | 允许的前端来源（JSON 数组） |
+| `COMPOSE_PROJECT_NAME` | `activation-service` | Compose 工程名，同时是容器、网络与数据卷名前缀；改动等于换一套数据卷 |
+| `TZ` | `Asia/Shanghai` | 三个容器统一时区，影响日志时间戳 |
+| `APP_ENVIRONMENT` | `development` | `development` / `test` / `production`；`production` 会校验默认凭据 |
+| `MYSQL_ROOT_PASSWORD` | `root_dev_password` | root 密码，仅容器内使用 |
+| `MYSQL_DATABASE` | `activation_service` | 业务库名 |
+| `MYSQL_USER` / `MYSQL_PASSWORD` | `activation_app` / `activation_app_password` | 应用账号；建议用 URL 安全字符 |
+| `MYSQL_PORT` | `3306` | 宿主机映射端口，固定绑定 `127.0.0.1` |
+| `MYSQL_CREATE_TEST_DATABASE` | `true` | 首次初始化数据卷时是否创建测试库 |
+| `MYSQL_DATABASE_TEST` | `${MYSQL_DATABASE}_test` | 测试库名，留空则按规则推导 |
+| `BACKEND_PORT` / `FRONTEND_PORT` | `8000` / `8080` | 宿主机映射端口 |
+| `VITE_API_BASE_URL` | `/api/v1` | 前端构建期常量，改动需 `--build` 重建 |
+| `LOG_MAX_SIZE` / `LOG_MAX_FILES` | `10m` / `3` | json-file 日志轮转，避免写满磁盘 |
+| `APP_DATABASE_URL` | 由 `MYSQL_USER`/`MYSQL_PASSWORD`/`MYSQL_DATABASE` 自动拼装 | 需要独立账号或外置数据库时才覆盖；密码含特殊字符须 URL 编码 |
 
-客户端可选环境变量：
+`APP_*` 应用变量（管理员密码、JWT/License 密钥、Token 有效期、在线窗口、CORS）在 Compose 与本地开发中共用同一批名字，含义见下表。
+
+### 后端应用层
+
+进程环境变量优先于 `backend/.env`；Compose 部署时由 `compose.yml` 显式透传。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `APP_ENVIRONMENT` | `development` | `production` 下使用默认密码/密钥会拒绝启动 |
+| `APP_API_PREFIX` | `/api/v1` | 路由前缀，一般不需要改（改了需同步 Nginx 与前端） |
+| `APP_DATABASE_URL` | `mysql+aiomysql://activation_app:activation_app_password@127.0.0.1:3306/activation_service?charset=utf8mb4` | MySQL 异步连接；必须是 `mysql` 驱动 |
+| `APP_ADMIN_USERNAME` | `admin` | 首次启动创建的管理员账号 |
+| `APP_ADMIN_PASSWORD` | `Admin@12345` | 初始管理员密码（仅首次建库生效） |
+| `APP_JWT_SECRET` | 开发占位值 | 管理端 JWT 签名密钥 |
+| `APP_LICENSE_TOKEN_SECRET` | 开发占位值 | 客户端 License Token 独立签名密钥，不可与 JWT 相同 |
+| `APP_ADMIN_TOKEN_EXPIRE_MINUTES` | `120` | 管理端登录有效期（5–1440 分钟） |
+| `APP_LICENSE_TOKEN_EXPIRE_MINUTES` | `5` | 客户端授权凭证有效期（1–60 分钟） |
+| `APP_ONLINE_THRESHOLD_SECONDS` | `300` | 在线判定窗口（≥30 秒） |
+| `APP_CORS_ORIGINS` | 本地 Vite 地址 | 允许的前端来源；环境变量中须为 JSON 数组 |
+
+> `APP_CORS_ORIGINS` 通过环境变量传入时会被当成 JSON 解析，必须写成
+> `["https://admin.example.com"]` 这种形式；只写裸域名会启动失败。前端经 Nginx 同源代理时无需配置该变量。
+
+### 前端构建层
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `VITE_API_BASE_URL` | `/api/v1` | 浏览器端 API 前缀；容器构建时通过 `--build-arg` 注入，运行时不可改 |
+
+### 客户端
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -332,7 +433,8 @@ Authorization: Bearer <admin_access_token>
 
 ## 测试与质量检查
 
-测试使用真实 MySQL，不使用 SQLite。初始化脚本会创建 `activation_service_test` 测试库。
+测试使用真实 MySQL，不使用 SQLite。`backend/scripts/init_mysql.sql`（原生安装）或
+`docker/mysql/init/01-test-databases.sh`（Compose 首次初始化）都会创建 `activation_service_test` 测试库。
 
 ```powershell
 # 后端：18 个测试（连接 MySQL 8.4）
@@ -398,3 +500,19 @@ uv run ruff format --check src tests
   默认 JWT 密钥或默认 License 密钥，应用会拒绝启动。本项目未包含多管理员 RBAC、租户隔离或邮件通知。
 - **仍需关注的风险**：激活码为支持后台回显而明文存储；`machine_id` 由客户端上报，无法抵御被完全控制的
   客户端伪造；登录与激活接口尚未内置限流。高安全场景应增加服务端设备证明、接口限流和数据库字段加密。
+
+### 容器与部署
+
+- **镜像**：后端为 `uv` 多阶段构建，运行阶段只带虚拟环境与 `app/`，以 UID 10001 非 root 启动；
+  前端为 Node 构建 + Nginx 静态托管，无源码泄漏。两个应用镜像都设置了 `no-new-privileges`。
+- **端口暴露**：MySQL 只绑定 `127.0.0.1`；后端对外映射是为了让客户端直连，生产环境应在其前面加
+  HTTPS 反向代理或只允许内网访问，必要时把 `BACKEND_PORT` 改为 `127.0.0.1:8000:8000`。
+- **健康检查**：MySQL 用 `mysqladmin ping`，后端用 `/api/v1/health`，前端用 Nginx `/healthz`；
+  `depends_on.condition: service_healthy` 保证启动顺序，`docker compose ps` 会直接显示 unhealthy。
+- **日志**：三服务均为 json-file + 10m×3 轮转（`LOG_MAX_SIZE`/`LOG_MAX_FILES` 可调），
+  避免长期运行写满磁盘；集中式日志可改接 fluentd/loki 驱动。
+- **数据**：只有 `mysql_data` 是持久卷；重建应用镜像不动数据，`down -v` 才会清空。
+  修改 `MYSQL_*`、初始化脚本或管理员密码后，需要 `down -v` 重新初始化。
+- **生产清单**：改掉 `MYSQL_ROOT_PASSWORD`、`MYSQL_PASSWORD`、`APP_ADMIN_PASSWORD` 与两个密钥；
+  设 `APP_ENVIRONMENT=production`；按实际域名收紧 `APP_CORS_ORIGINS`；`MYSQL_CREATE_TEST_DATABASE=false`；
+  外层启用 HTTPS；为登录/激活接口加限流；定期 `mysqldump` 备份。

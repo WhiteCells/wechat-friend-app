@@ -46,6 +46,36 @@ The project agent skill is generated at
 npx astryx doctor --built src
 ```
 
+## Docker
+
+The root-level `compose.yml` builds this app with `frontend/Dockerfile`: a Node
+stage runs `npm ci --include=dev` and `npm run build`, then an `nginx:1.27-alpine`
+stage serves `dist/` with `nginx.conf`. The browser default is
+`VITE_API_BASE_URL=/api/v1`, injected as a build argument — it is baked into the
+bundle, so changing it requires `docker compose up -d --build frontend`.
+
+| Location | Behaviour |
+| --- | --- |
+| `/` | SPA fallback to `index.html` (`Cache-Control: no-store` for the entry document) |
+| `/api/` | Reverse proxy to `http://backend:8000`, resolved through Docker DNS at request time |
+| `/healthz` | Plain-text `ok`, used by the container healthcheck |
+| `*.css/js/woff2/img` | 7-day immutable cache |
+| headers | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `server_tokens off` |
+
+The proxy target is resolved per request with `resolver 127.0.0.11`, so a restarted
+`backend` container that gets a new IP does not require restarting Nginx. Requests
+inherit `X-Forwarded-For` / `X-Forwarded-Proto`, which uvicorn trusts because the
+backend runs with `--proxy-headers`.
+
+```powershell
+# from the repository root
+docker compose up -d --build frontend
+docker compose logs -f frontend
+```
+
+`node_modules`, `dist`, `.env*`, `.agents` and `.claude` are excluded from the build
+context via `.dockerignore`; `npm ci` uses the committed `package-lock.json`.
+
 ## Tests
 
 ```bash

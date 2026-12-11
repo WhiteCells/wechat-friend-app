@@ -1,0 +1,24 @@
+# 容器内执行的脚本必须保持 LF，否则 Windows 上检出后会在容器里报 "$'\r': command not found"
+*.sh            text eol=lf
+
+# Docker 构建上下文同样按 LF 检出：Dockerfile 行续接、.env 值都会受 CRLF 影响
+Dockerfile      text eol=lf
+.dockerignore   text eol=lf
+*.conf          text eol=lf
+.env*           text eol=lf
+
+# 配置与文档统一使用 LF，减少跨平台 diff 噪音
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.md    text eol=lf
+*.sql   text eol=lf
+
+# Windows 下的批处理脚本保持 CRLF
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# 二进制资源不做换行转换
+*.png   binary
+*.jpg   binary
+*.ico   binary
+*.woff2 binary

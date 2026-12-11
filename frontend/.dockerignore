@@ -1,0 +1,12 @@
+node_modules
+dist
+.local
+.env
+.env.local
+.env.*.local
+Dockerfile
+.dockerignore
+README.md
+.agents
+.claude
+*.log
