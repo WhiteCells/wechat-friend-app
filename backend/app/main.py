@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.core.config import Settings, get_settings
+from app.core.signing import LicenseSigner
 from app.database import Database
 from app.routers import admin, auth, client
 from app.schemas import HealthResponse
@@ -22,6 +23,7 @@ APP_VERSION = "0.1.0"
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     database = Database(settings.database_url)
+    signer = LicenseSigner.from_settings(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -35,6 +37,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.warning(
                 "Using the default administrator password. "
                 "Set APP_ADMIN_PASSWORD before deployment."
+            )
+        logger.info(
+            "License proof signing key id=%s public_key=%s source=%s",
+            signer.key_id,
+            signer.public_key_b64url,
+            signer.source,
+        )
+        if settings.environment == "production" and signer.source != "env":
+            logger.warning(
+                "License proofs use a key derived from APP_LICENSE_TOKEN_SECRET. "
+                "Set APP_LICENSE_SIGNING_PRIVATE_KEY and ship the matching public key "
+                "with the desktop client."
             )
         yield
         await database.dispose()
@@ -50,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.db = database
+    app.state.signing = signer
 
     app.add_middleware(
         CORSMiddleware,

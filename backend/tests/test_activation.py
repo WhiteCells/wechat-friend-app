@@ -374,7 +374,9 @@ def test_activation_rejects_unknown_code(client: TestClient) -> None:
     response = _activate(client, "LIC-UNKNOWN-0000", MACHINE_A)
 
     assert response.status_code == 404
-    assert "不存在" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert "无效" in detail
+    assert "不存在" not in detail
 
 
 def test_unbind_requires_an_active_binding(

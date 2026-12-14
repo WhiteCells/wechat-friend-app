@@ -16,21 +16,33 @@
 4. `POST /client/login` 做登录放行校验；
 5. 只有 `login_allowed=true` 才进入主程序或启动流程执行器。
 
-第一次启动时在授权窗口填写管理员签发的激活码和授权服务地址；激活码与服务地址保存在用户级
-`QSettings`，License Token 只保存在内存中，不落盘。之后每次启动都会自动重新向服务端确认，
-管理员在后台解绑后，该设备会进入这枚激活码的禁止重绑名单：旧凭证失效，客户端再次启动也不能
+每个响应都必须带服务端的 Ed25519 签名文档（`proof`）。客户端用内置公钥验签，并核对本次生成的
+随机数（nonce）、激活码、设备指纹与有效期；License Token 还会在本地离线验签，确认绑定的是本机、
+激活码一致且未过期。伪造服务端、代理重放或替换 Token 都会在进入主程序前被拒绝。
+`src/wechat_friend/licensing.py` 中的 `SERVER_PUBLIC_KEY` 必须与后端
+`APP_LICENSE_SIGNING_PRIVATE_KEY` 配对；后端生成新密钥后，需要同步公钥并重新打包客户端。
+
+客户端第一次启动时只需在授权窗口填写管理员签发的激活码，界面不提供任何服务地址输入。release 构建的
+地址固定为 `src/wechat_friend/licensing.py` 中的 `FIXED_SERVER_URL`，不读取用户配置或环境变量；激活码
+保存在用户级 `QSettings`，License Token 只保存在内存中，不落盘。下次启动会自动用保存的激活码静默复核，
+无需手动输入，输入框也不显示该值；只有校验失败时才会回填到输入框方便修改。管理员在后台解绑后，
+该设备会进入这枚激活码的禁止重绑名单：旧凭证失效，客户端再次启动也不能
 自动重新占用同一枚激活码。如需重新授权，请让管理员为该设备签发新的激活码。
 
 登录门禁发生在客户端启动时；执行入口会再次调用后台复核线程。管理员解绑会阻止下一次进入主程序，
-也会阻止点击「开始执行」，但不会强制关闭已经打开的主窗口或打断正在运行的流程。
+也会阻止点击「开始执行」，但不会强制关闭已经打开的主窗口或打断正在运行的流程。激活码到期后，
+状态查询返回「激活码已过期」，激活与登录复核都会被拒绝，客户端同样无法进入主程序。
 
-默认授权服务地址为 `http://127.0.0.1:8000/api/v1`，可在授权窗口中修改，也可通过环境变量覆盖
-首次启动时的默认值：
+源码运行（开发构建）只能通过环境变量切换地址，界面同样没有地址输入：
 
 ```powershell
 $env:WECHAT_FRIEND_LICENSE_URL = "https://license.example.com/api/v1"
 uv run wechat-friend
 ```
+
+发布前把 `FIXED_SERVER_URL` 改成正式 HTTPS 地址并重新打包。源码下可设 `WECHAT_FRIEND_RELEASE=1`
+模拟 release；打包后如需临时连接测试服务，可设 `WECHAT_FRIEND_DEV=1` 并通过
+`WECHAT_FRIEND_LICENSE_URL` 指定地址（仅调试用，界面仍无地址输入）。
 
 授权层测试使用 `httpx.MockTransport`，不依赖真实服务端：
 
@@ -174,7 +186,7 @@ src/wechat_friend/
   storage.py         # 时间戳目录工具（并发安全）
   input_control.py   # 真实输入控制（可替换为测试替身）
   flow.py            # 十步流程执行器、截图目录与 flow.json
-  licensing.py       # 一机一码授权 SDK：设备指纹、状态/激活/登录校验
+  licensing.py       # 一机一码授权 SDK：设备指纹、状态/激活/登录校验、响应验签
   gui/               # PySide6 界面、后台线程
     license_dialog.py # 启动前设备激活与登录放行窗口
     license_worker.py # 启动/开始执行前的后台授权复核线程

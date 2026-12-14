@@ -43,9 +43,14 @@ class ActivationState:
         "machine_has_other_code",
         "revoked",
         "disabled",
+        "expired",
     ]
     is_active: bool
     message: str
+
+
+def is_code_expired(code: ActivationCode, now: datetime) -> bool:
+    return code.expires_at is not None and code.expires_at <= now
 
 
 async def _find_code(session: AsyncSession, code_value: str) -> ActivationCode | None:
@@ -92,7 +97,9 @@ async def activate_machine(
 ) -> ActivationOutcome:
     code = await _find_code(session, activation_code)
     if code is None:
-        raise ActivationNotFoundError("激活码不存在，请检查后重试")
+        raise ActivationNotFoundError("激活码无效，请核对后重试")
+    if is_code_expired(code, now):
+        raise ActivationForbiddenError("激活码已过期，请联系管理员更换新码")
 
     device = await _find_device(session, machine_id)
     if device is None:
@@ -190,7 +197,13 @@ async def get_activation_state(
 ) -> ActivationState:
     code = await _find_code(session, activation_code)
     if code is None:
-        raise ActivationNotFoundError("激活码不存在，请检查后重试")
+        raise ActivationNotFoundError("激活码无效，请核对后重试")
+    if is_code_expired(code, now):
+        return ActivationState(
+            status="expired",
+            is_active=False,
+            message="激活码已过期，请联系管理员续期或签发新激活码",
+        )
 
     device = await _find_device(session, machine_id)
     if code.bound_device_id is not None:
@@ -251,6 +264,8 @@ async def verify_license_login(
         .options(selectinload(ActivationCode.bound_device))
     )
     device = await _find_device(session, machine_id)
+    if code is not None and is_code_expired(code, now):
+        raise ActivationForbiddenError("激活码已过期，请重新获取授权或联系管理员")
     if (
         code is None
         or device is None
@@ -285,7 +300,7 @@ async def unbind_code(
         .options(selectinload(ActivationCode.bound_device))
     )
     if code is None:
-        raise ActivationNotFoundError("激活码不存在")
+        raise ActivationNotFoundError("未找到该激活码")
 
     device = code.bound_device
     if device is None or code.bound_device_id is None:

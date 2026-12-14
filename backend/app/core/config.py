@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     admin_token_expire_minutes: int = Field(default=120, ge=5, le=1440)
     license_token_expire_minutes: int = Field(default=5, ge=1, le=60)
 
+    # 客户端授权证明的 Ed25519 私钥（32 字节种子，base64url）。留空时由
+    # license_token_secret 派生，仅适合开发；此时客户端内置的公钥必须与之一致。
+    license_signing_private_key: SecretStr | None = None
+    license_signing_key_id: str = Field(default="v1", min_length=1, max_length=32)
+    license_proof_ttl_seconds: int = Field(default=120, ge=10, le=600)
+
     online_threshold_seconds: int = Field(default=300, ge=30)
     cors_origins: list[str] = [
         "http://localhost:5173",

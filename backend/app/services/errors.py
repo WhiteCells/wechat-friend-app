@@ -14,7 +14,7 @@ class DomainError(Exception):
 
 class ActivationNotFoundError(DomainError):
     status_code = HTTPStatus.NOT_FOUND
-    default_message = "激活码不存在"
+    default_message = "激活码无效"
 
 
 class ActivationConflictError(DomainError):

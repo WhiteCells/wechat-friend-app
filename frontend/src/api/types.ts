@@ -13,6 +13,7 @@ export interface TokenResponse {
 }
 
 export type CodeStatus = 'available' | 'bound' | 'disabled'
+export type CodeExpiryMode = 'permanent' | 'days' | 'date'
 
 export interface DeviceBrief {
   id: number
@@ -52,6 +53,8 @@ export interface ActivationCode {
   status: CodeStatus
   note: string | null
   bound_at: string | null
+  expires_at: string | null
+  is_expired: boolean
   created_at: string
   bound_device: DeviceBrief | null
   revoked_devices: RevokedDevice[]
@@ -111,4 +114,7 @@ export interface CreateCodePayload {
   count: number
   note?: string | null
   custom_code?: string | null
+  expiry_mode: CodeExpiryMode
+  valid_days?: number | null
+  expires_at?: string | null
 }

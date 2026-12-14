@@ -22,9 +22,9 @@ import { CreateCodesDialog } from '../components/CreateCodesDialog'
 import { ErrorBanner, PageLoading } from '../components/PageState'
 import { CodeStatusIndicator, OnlineStatusIndicator } from '../components/StatusIndicators'
 import { usePolling } from '../hooks/usePolling'
-import { formatRelative } from '../utils/format'
+import { formatDate, formatRelative } from '../utils/format'
 
-type FilterStatus = 'all' | CodeStatus
+type FilterStatus = 'all' | CodeStatus | 'expired'
 type CodeRow = ActivationCode & Record<string, unknown>
 
 function countLabel(label: string, count: number) {
@@ -45,7 +45,12 @@ export function ActivationCodesPage() {
   const codes = data ?? []
   const keyword = deferredSearch.trim().toLowerCase()
   const filtered = codes.filter((code) => {
-    const matchesStatus = statusFilter === 'all' || code.status === statusFilter
+    const matchesStatus =
+      statusFilter === 'all'
+        ? true
+        : statusFilter === 'expired'
+          ? code.is_expired
+          : !code.is_expired && code.status === statusFilter
     if (!matchesStatus) return false
     if (!keyword) return true
     return (
@@ -58,9 +63,10 @@ export function ActivationCodesPage() {
 
   const counts = {
     all: codes.length,
-    available: codes.filter((code) => code.status === 'available').length,
-    bound: codes.filter((code) => code.status === 'bound').length,
-    disabled: codes.filter((code) => code.status === 'disabled').length,
+    available: codes.filter((code) => !code.is_expired && code.status === 'available').length,
+    bound: codes.filter((code) => !code.is_expired && code.status === 'bound').length,
+    disabled: codes.filter((code) => !code.is_expired && code.status === 'disabled').length,
+    expired: codes.filter((code) => code.is_expired).length,
   }
 
   const changeStatus = async (code: ActivationCode, status: 'available' | 'disabled') => {
@@ -102,7 +108,18 @@ export function ActivationCodesPage() {
     {
       key: 'status',
       header: '状态',
-      renderCell: (code) => <CodeStatusIndicator status={code.status} />,
+      renderCell: (code) => (
+        <CodeStatusIndicator status={code.status} isExpired={code.is_expired} />
+      ),
+    },
+    {
+      key: 'expiry',
+      header: '有效期',
+      renderCell: (code) => (
+        <Text type="supporting" color="secondary">
+          {code.expires_at ? `${formatDate(code.expires_at)} 到期` : '永久有效'}
+        </Text>
+      ),
     },
     {
       key: 'device',
@@ -225,6 +242,12 @@ export function ActivationCodesPage() {
             </Text>
             <Heading level={2}>{counts.disabled}</Heading>
           </VStack>
+          <VStack gap={0.5}>
+            <Text type="supporting" color="secondary">
+              已过期
+            </Text>
+            <Heading level={2}>{counts.expired}</Heading>
+          </VStack>
         </HStack>
         <HStack gap={2}>
           <Button
@@ -265,6 +288,10 @@ export function ActivationCodesPage() {
           <SegmentedControlItem
             value="disabled"
             label={countLabel('已停用', counts.disabled)}
+          />
+          <SegmentedControlItem
+            value="expired"
+            label={countLabel('已过期', counts.expired)}
           />
         </SegmentedControl>
         <TextInput

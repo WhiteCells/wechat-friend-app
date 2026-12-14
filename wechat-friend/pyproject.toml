@@ -5,6 +5,7 @@ description = "微信好友通讯录桌面应用（PySide6）"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "cryptography>=43.0.0",
     "httpx>=0.28.0",
     "numpy>=1.26",
     "opencv-python>=4.10",

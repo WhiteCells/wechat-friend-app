@@ -7,7 +7,11 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import ADMIN_TOKEN_TYPE, LICENSE_TOKEN_TYPE, decode_token
+from app.core.security import (
+    ADMIN_TOKEN_TYPE,
+    decode_license_token,
+    decode_token,
+)
 from app.database import get_session
 from app.models import Admin
 
@@ -60,12 +64,10 @@ async def get_license_payload(
     if credentials is None:
         raise _credentials_error("缺少授权凭证，请先获取激活状态")
 
-    settings = request.app.state.settings
     try:
-        return decode_token(
+        return decode_license_token(
             credentials.credentials,
-            secret=settings.license_token_secret.get_secret_value(),
-            expected_type=LICENSE_TOKEN_TYPE,
+            signer=request.app.state.signing,
         )
     except jwt.PyJWTError as exc:
         raise _credentials_error("授权凭证无效或已过期，请重新获取激活状态") from exc

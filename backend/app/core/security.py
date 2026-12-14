@@ -7,8 +7,10 @@ import jwt
 from pwdlib import PasswordHash
 
 from app.core.config import Settings
+from app.core.signing import LicenseSigner
 
 ALGORITHM = "HS256"
+LICENSE_ALGORITHM = "EdDSA"
 ADMIN_TOKEN_TYPE = "admin"
 LICENSE_TOKEN_TYPE = "license"
 
@@ -49,10 +51,13 @@ def create_license_token(
     code_id: int,
     code_value: str,
     settings: Settings,
+    signer: LicenseSigner,
 ) -> tuple[str, int]:
+    """License Token 由服务端私钥签名，客户端可用内置公钥离线验签。"""
+
     expires_in = settings.license_token_expire_minutes * 60
     now = datetime.now(UTC)
-    token = _encode(
+    token = jwt.encode(
         {
             "sub": machine_id,
             "code_id": code_id,
@@ -61,9 +66,17 @@ def create_license_token(
             "iat": now,
             "exp": now + timedelta(seconds=expires_in),
         },
-        settings.license_token_secret.get_secret_value(),
+        signer.private_key,
+        algorithm=LICENSE_ALGORITHM,
     )
     return token, expires_in
+
+
+def decode_license_token(token: str, *, signer: LicenseSigner) -> dict[str, Any]:
+    payload = jwt.decode(token, signer.public_key, algorithms=[LICENSE_ALGORITHM])
+    if payload.get("type") != LICENSE_TOKEN_TYPE:
+        raise jwt.InvalidTokenError("Unexpected token type")
+    return payload
 
 
 def decode_token(token: str, *, secret: str, expected_type: str) -> dict[str, Any]:

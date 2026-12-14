@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
+import type { ISODateString } from '@astryxdesign/core/Calendar'
 import { Card } from '@astryxdesign/core/Card'
+import { DateInput } from '@astryxdesign/core/DateInput'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { Divider } from '@astryxdesign/core/Divider'
 import { HStack, VStack } from '@astryxdesign/core/Layout'
@@ -15,7 +17,8 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { useToast } from '@astryxdesign/core/Toast'
 
 import { api } from '../api/client'
-import type { ActivationCode } from '../api/types'
+import type { ActivationCode, CodeExpiryMode } from '../api/types'
+import { formatDate } from '../utils/format'
 import { CopyButton } from './CopyButton'
 
 interface CreateCodesDialogProps {
@@ -25,12 +28,22 @@ interface CreateCodesDialogProps {
 
 type CreationMode = 'generated' | 'custom'
 
+function todayIso(): ISODateString {
+  const today = new Date()
+  const month = String(today.getMonth() + 1).padStart(2, '0')
+  const day = String(today.getDate()).padStart(2, '0')
+  return `${today.getFullYear()}-${month}-${day}` as ISODateString
+}
+
 export function CreateCodesDialog({ onClose, onCreated }: CreateCodesDialogProps) {
   const showToast = useToast()
   const [mode, setMode] = useState<CreationMode>('generated')
   const [countInput, setCountInput] = useState('1')
   const [customCode, setCustomCode] = useState('')
   const [note, setNote] = useState('')
+  const [expiryMode, setExpiryMode] = useState<CodeExpiryMode>('permanent')
+  const [validDays, setValidDays] = useState('30')
+  const [expiresOn, setExpiresOn] = useState<ISODateString | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [result, setResult] = useState<ActivationCode[] | null>(null)
@@ -51,6 +64,27 @@ export function CreateCodesDialog({ onClose, onCreated }: CreateCodesDialogProps
       return
     }
 
+    let days: number | null = null
+    let expiresAt: string | null = null
+    if (expiryMode === 'days') {
+      days = Number.parseInt(validDays, 10)
+      if (!Number.isFinite(days) || days < 1 || days > 3650) {
+        setError('有效天数需在 1 到 3650 之间')
+        return
+      }
+    } else if (expiryMode === 'date') {
+      if (!expiresOn) {
+        setError('请选择到期日期')
+        return
+      }
+      const endOfDay = new Date(`${expiresOn}T23:59:59.999`)
+      if (Number.isNaN(endOfDay.getTime()) || endOfDay.getTime() <= Date.now()) {
+        setError('到期日期必须晚于当前时间')
+        return
+      }
+      expiresAt = endOfDay.toISOString()
+    }
+
     setError(null)
     setIsSubmitting(true)
     try {
@@ -58,6 +92,9 @@ export function CreateCodesDialog({ onClose, onCreated }: CreateCodesDialogProps
         count: mode === 'custom' ? 1 : count,
         note: note.trim() || null,
         custom_code: mode === 'custom' ? customCode.trim() : null,
+        expiry_mode: expiryMode,
+        valid_days: days,
+        expires_at: expiresAt,
       })
       setResult(response.items)
       showToast({
@@ -120,6 +157,9 @@ export function CreateCodesDialog({ onClose, onCreated }: CreateCodesDialogProps
                         <Text type="supporting" color="secondary">
                           {item.note || '无备注'}
                         </Text>
+                        <Text type="supporting" color="secondary">
+                          {item.expires_at ? `${formatDate(item.expires_at)} 到期` : '永久有效'}
+                        </Text>
                       </VStack>
                       <CopyButton value={item.code} />
                     </HStack>
@@ -169,19 +209,53 @@ export function CreateCodesDialog({ onClose, onCreated }: CreateCodesDialogProps
                 />
               )}
 
+              <SegmentedControl
+                label="有效期"
+                value={expiryMode}
+                onChange={(value) => {
+                  setExpiryMode(value as CodeExpiryMode)
+                  setError(null)
+                }}
+                layout="fill"
+              >
+                <SegmentedControlItem value="permanent" label="永久有效" />
+                <SegmentedControlItem value="days" label="按天数" />
+                <SegmentedControlItem value="date" label="指定日期" />
+              </SegmentedControl>
+
+              {expiryMode === 'days' ? (
+                <TextInput
+                  label="有效天数"
+                  value={validDays}
+                  onChange={setValidDays}
+                  inputMode="numeric"
+                  description="从创建时刻起计算，1–3650 天，到期后客户端无法再授权。"
+                />
+              ) : null}
+
+              {expiryMode === 'date' ? (
+                <DateInput
+                  label="到期日期"
+                  value={expiresOn}
+                  onChange={setExpiresOn}
+                  min={todayIso()}
+                  description="到期日当天 23:59 失效（本地时区）。"
+                  isRequired
+                />
+              ) : null}
+
               <TextArea
                 label="备注（选填）"
                 value={note}
                 onChange={setNote}
-                placeholder="例如：华东区客户首批授权"
                 maxLength={200}
                 rows={3}
               />
 
               <Banner
                 status="info"
-                title="新增激活码为待分配状态"
-                description="不会自动占用设备，也不影响现有授权。"
+                title="激活码创建后进入待分配状态"
+                description="有效期只影响授权使用，不会自动占用设备。"
               />
 
               {error ? <Banner status="error" title="无法创建激活码" description={error} /> : null}

@@ -37,8 +37,11 @@ All settings are environment variables with the `APP_` prefix (see
 | `APP_DATABASE_URL` | local MySQL URL | Must use the `mysql` driver (`mysql+aiomysql://…`); anything else fails fast at startup. |
 | `APP_ADMIN_USERNAME` | `admin` | Created on first start only. |
 | `APP_ADMIN_PASSWORD` | `Admin@12345` | Hashed with Argon2 on first start; later changes do not rewrite an existing admin. |
-| `APP_JWT_SECRET` | dev placeholder | Signs admin JWTs. |
-| `APP_LICENSE_TOKEN_SECRET` | dev placeholder | Signs client license tokens; must differ from the JWT secret. |
+| `APP_JWT_SECRET` | dev placeholder | Signs admin JWTs (HS256). |
+| `APP_LICENSE_TOKEN_SECRET` | dev placeholder | Seed for the Ed25519 key when `APP_LICENSE_SIGNING_PRIVATE_KEY` is empty; must differ from the JWT secret. |
+| `APP_LICENSE_SIGNING_PRIVATE_KEY` | empty | Ed25519 private seed (32 bytes, base64url) that signs `/client/*` proofs and license tokens. Empty derives it from `APP_LICENSE_TOKEN_SECRET`. |
+| `APP_LICENSE_SIGNING_KEY_ID` | `v1` | Key id echoed in every proof; the desktop client only accepts its compiled-in id. |
+| `APP_LICENSE_PROOF_TTL_SECONDS` | `120` | Proof lifetime, 10–600 seconds. |
 | `APP_ADMIN_TOKEN_EXPIRE_MINUTES` | `120` | 5–1440. |
 | `APP_LICENSE_TOKEN_EXPIRE_MINUTES` | `5` | 1–60. |
 | `APP_ONLINE_THRESHOLD_SECONDS` | `300` | ≥ 30; window used to mark a device online. |
@@ -49,6 +52,27 @@ Generate secrets with:
 ```powershell
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
+
+## Signed client responses
+
+Every `/client/status`, `/client/activate` and `/client/login` response carries
+`proof: {key_id, payload, signature}`. `payload` is a canonical JSON document
+(`{v, kind, nonce, iat, exp, activation_code, machine_id, decision}`) signed with
+the service's Ed25519 private key; `decision` holds the authoritative outcome.
+License tokens are EdDSA-signed JWTs using the same key.
+
+The desktop client verifies both with its compiled-in public key, so a server that
+merely returns plausible JSON cannot pass. Generate a deployment key pair and sync
+the public half to the client:
+
+```powershell
+python scripts/license_keys.py generate   # prints private key + client public key
+python scripts/license_keys.py public     # show the public key for the current settings
+```
+
+`APP_LICENSE_SIGNING_PRIVATE_KEY` is optional; when empty the key is derived from
+`APP_LICENSE_TOKEN_SECRET` (fine for development, but rotating that secret changes
+the public key and requires a new client build).
 
 ## Run
 

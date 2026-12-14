@@ -43,6 +43,8 @@ def activation_code_read(
         status=code.status,  # type: ignore[arg-type]
         note=code.note,
         bound_at=code.bound_at,
+        expires_at=code.expires_at,
+        is_expired=code.expires_at is not None and code.expires_at <= now,
         created_at=code.created_at,
         bound_device=(
             device_brief(bound_device, now=now, threshold_seconds=threshold_seconds)

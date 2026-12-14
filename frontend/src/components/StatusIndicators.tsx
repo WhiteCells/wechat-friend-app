@@ -10,8 +10,16 @@ const codeStatusMeta = {
   disabled: { label: '已停用', variant: 'error' as const },
 }
 
-export function CodeStatusIndicator({ status }: { status: CodeStatus }) {
-  const meta = codeStatusMeta[status]
+export function CodeStatusIndicator({
+  status,
+  isExpired = false,
+}: {
+  status: CodeStatus
+  isExpired?: boolean
+}) {
+  const meta = isExpired
+    ? { label: '已过期', variant: 'error' as const }
+    : codeStatusMeta[status]
   return (
     <HStack gap={1.5} vAlign="center">
       <StatusDot variant={meta.variant} label={meta.label} />

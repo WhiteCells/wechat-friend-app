@@ -433,16 +433,19 @@ QFrame#licenseWindow {
     border: 1px solid {{license.borderStrong}};
     border-radius: 16px;
 }
+QLabel#licenseBrandIcon {
+    background: transparent;
+}
 QLabel#licenseBrandMark {
     background: {{license.primaryBg}};
     color: {{license.primaryText}};
-    border-radius: 10px;
-    font-size: {{type.title.size}};
+    border-radius: 16px;
+    font-size: {{type.display.size}};
     font-weight: 600;
 }
 QLabel#licenseBrandName {
     color: {{license.text}};
-    font-size: {{type.title.size}};
+    font-size: {{type.display.size}};
     font-weight: 600;
 }
 QLabel#licenseBrandMeta {
@@ -458,10 +461,6 @@ QLabel#licenseHeading {
     color: {{license.text}};
     font-size: {{type.display.size}};
     font-weight: 600;
-}
-QLabel#licenseSubtitle {
-    color: {{license.textSecondary}};
-    font-size: {{type.body.size}};
 }
 QFrame#licenseStatusBar {
     background: {{license.surfaceMuted}};
@@ -524,22 +523,21 @@ QLabel#licenseDeviceLabel {
     font-size: {{type.caption.size}};
     font-weight: 600;
 }
-QLabel#licenseDeviceHint {
-    color: {{license.textMuted}};
-    font-size: {{type.caption.size}};
-}
-QLineEdit#licenseDeviceValue {
+QDialog#licenseDialog QLineEdit#licenseDeviceValue {
     background: transparent;
     border: none;
     padding: 0;
     min-height: 18px;
     color: {{license.text}};
-    font-size: {{type.mono.size}};
+    font-size: {{type.caption.size}};
 }
-QLineEdit#licenseDeviceValue:hover {
+QDialog#licenseDialog QLineEdit#licenseDeviceValue:hover {
+    background: transparent;
     border: none;
+    color: {{license.text}};
 }
-QLineEdit#licenseDeviceValue[focusVisible="true"]:focus {
+QDialog#licenseDialog QLineEdit#licenseDeviceValue[focusVisible="true"]:focus {
+    background: transparent;
     border: none;
 }
 QPushButton#licenseCopyButton {
@@ -562,22 +560,6 @@ QPushButton#licenseCopyButton[focusVisible="true"]:focus {
 QPushButton#licenseCopyButton:disabled {
     color: {{license.textMuted}};
     background: transparent;
-}
-QToolButton#licenseAdvanced {
-    background: transparent;
-    color: {{license.textSecondary}};
-    border: none;
-    border-radius: 6px;
-    padding: 4px 6px;
-    font-size: {{type.caption.size}};
-}
-QToolButton#licenseAdvanced:hover,
-QToolButton#licenseAdvanced:checked {
-    background: {{license.ghostHover}};
-    color: {{license.text}};
-}
-QToolButton#licenseAdvanced[focusVisible="true"]:focus {
-    border: 1px solid {{license.focus}};
 }
 QFrame#licenseDivider {
     background: {{license.border}};
@@ -632,18 +614,6 @@ QPushButton#licenseGhost[focusVisible="true"]:focus {
 QPushButton#licenseGhost:disabled {
     color: {{license.textMuted}};
     background: transparent;
-}
-QLabel#licenseFooterNote {
-    color: {{license.textMuted}};
-    font-size: {{type.caption.size}};
-}
-QLabel#licenseError {
-    color: {{license.error}};
-    background: {{license.errorBg}};
-    border: 1px solid {{license.errorBorder}};
-    border-radius: 8px;
-    padding: 8px 10px;
-    font-size: {{type.caption.size}};
 }
 
 /* -------------------------------------------------------------------------

@@ -14,11 +14,11 @@
 | --- | --- |
 | 管理员认证 | Argon2 密码哈希、JWT 登录、受保护的管理 API |
 | 运行总览 | 激活码总量、占线率、设备在线率、最近绑定/解绑动态 |
-| 激活码管理 | 批量自动生成、自定义激活码、备注、搜索与状态筛选、复制、停用/启用 |
+| 激活码管理 | 批量自动生成、自定义激活码、备注、搜索与状态筛选、复制、停用/启用、有效期（永久/按天数/指定日期） |
 | 设备占线 | 设备指纹、在线/离线、占线激活码、最近校验时间、手动解绑、解除原设备重绑限制 |
 | 一机一码 | MySQL 唯一约束 + 事务化条件更新，双方都只能存在一个有效绑定 |
 | 登录前校验 | 客户端启动时执行「状态查询 → 绑定/刷新 → 登录放行」完整链路；每次点击开始执行前再次复核 |
-| 客户端授权门禁 | PySide6 启动先显示 Astryx 中性风格设备激活窗口；服务地址收进高级设置；失败不进入主程序 |
+| 客户端授权门禁 | PySide6 启动先显示 Astryx 中性风格设备激活窗口；所有构建都不显示服务地址，只填激活码；release 固定内置地址，开发用环境变量覆盖；失败不进入主程序 |
 | 解绑失效 | 管理员解绑后，原设备被加入该激活码的禁止重绑名单；旧 Token 与再次启动均被拒绝 |
 | 审计追踪 | 绑定、解绑、操作人、设备快照与原因写入授权动态 |
 
@@ -84,7 +84,7 @@
 
 ```powershell
 Copy-Item .env.example .env
-# 首次部署先改 .env：MySQL 密码、管理员密码、两个密钥（生成方式见 .env 注释）
+# 首次部署先改 .env：MySQL 密码、管理员密码、JWT/License 密钥（生成方式见 .env 注释）
 docker compose config --quiet   # 只校验变量与语法，不启动容器
 docker compose up -d --build
 docker compose ps
@@ -207,20 +207,24 @@ uv run wechat-friend
 客户端会先显示「激活此设备」窗口：
 
 1. 自动带出本机设备指纹；
-2. 第一次输入激活码；授权服务地址默认收在「高级设置」中；
+2. 所有构建都只显示激活码输入；服务地址在 release 固定为 `licensing.py` 里的 `FIXED_SERVER_URL`，开发构建用环境变量覆盖；
 3. 点击「验证并进入」，服务端完成绑定并执行登录放行校验；
-4. 保存激活码和服务器地址。以后每次启动都会自动重新向服务端确认状态，不再依赖本地缓存。
+4. 成功后保存激活码；下次启动自动用该码静默复核，无需手动输入，输入框仍不显示保存值；只有校验失败时才回填以便修改。
 
 授权窗口使用与管理前端一致的 Astryx 中性视觉：浅色画布、白色卡片、12px 圆角、10px 控件圆角、黑色主按钮；深色模式使用深色画布与反相主按钮。启动授权窗口采用无系统标题栏的圆角窗口，带 1px 浅色描边，可拖动；「取消」紧挨「验证并进入」。消息提示、确认执行和截图预览也已改为同样的无标题栏圆角弹窗，确认弹窗的「取消」紧邻主操作按钮。
 
 客户端主界面也统一到同一套 Astryx 中性主题：`#f1f1f1` 画布、白色卡片、黑色主按钮、10px 控件圆角；深色模式使用 `#141414` 画布、`#1b1b1b` 卡片和反相按钮。原有绿色品牌色只保留在成功状态中。
 
-未通过授权时不会创建主窗口。可通过环境变量修改默认服务地址：
+未通过授权时不会创建主窗口。客户端的激活窗口**不提供任何服务地址输入**，也不再读写 `QSettings` 里的地址。**打包后的 release 固定连接** `wechat-friend/src/wechat_friend/licensing.py` 中的 `FIXED_SERVER_URL`，并忽略 `WECHAT_FRIEND_LICENSE_URL`；发布前把该常量改成正式 HTTPS 地址并重新打包。
+
+源码运行（开发构建）只通过环境变量切换地址：
 
 ```powershell
 $env:WECHAT_FRIEND_LICENSE_URL = "https://license.example.com/api/v1"
 uv run wechat-friend
 ```
+
+需要让源码运行模拟 release 行为时设置 `WECHAT_FRIEND_RELEASE=1`；打包后如需临时连接测试服务，设置 `WECHAT_FRIEND_DEV=1` 并用 `WECHAT_FRIEND_LICENSE_URL` 指定地址（仅调试用，界面上仍无地址输入）。
 
 命令行客户端协议示例仍可单独使用：
 
@@ -280,22 +284,45 @@ npx astryx doctor --built src
 ## 授权流程
 
 ```text
-客户端                                    服务端
-  │  POST /client/status                   │
-  │  machine_id + activation_code          │
-  │ ─────────────────────────────────────► │ 查询当前绑定状态（不写入）
-  │ ◄───────────────────────────────────── │ active / available / 冲突
-  │                                        │
-  │  POST /client/activate                 │
-  │  machine_id + machine_name + code      │
-  │ ─────────────────────────────────────► │ 首次使用时事务化绑定
-  │ ◄───────────────────────────────────── │ 短时 License Token（默认 5 分钟）
-  │                                        │
-  │  POST /client/login                    │
-  │  Authorization: Bearer <License Token> │
-  │ ─────────────────────────────────────► │ 重新读取 MySQL 绑定状态
-  │ ◄───────────────────────────────────── │ login_allowed=true 才能放行
+客户端                                          服务端
+  │  POST /client/status                         │
+  │  machine_id + activation_code + client_nonce │
+  │ ───────────────────────────────────────────► │ 查询当前绑定状态（不写入）
+  │ ◄─────────────────────────────────────────── │ 结论 + Ed25519 proof
+  │                                              │
+  │  POST /client/activate                       │
+  │  machine_id + machine_name + code + nonce    │
+  │ ───────────────────────────────────────────► │ 首次使用时事务化绑定
+  │ ◄─────────────────────────────────────────── │ 短时 License Token（默认 5 分钟）+ proof
+  │                                              │
+  │  POST /client/login                          │
+  │  Authorization: Bearer <License Token>       │
+  │  + client_nonce                              │
+  │ ───────────────────────────────────────────► │ 重新读取 MySQL 绑定状态
+  │ ◄─────────────────────────────────────────── │ login_allowed=true + proof 才能放行
 ```
+
+签名校验（防止“任意服务端返回正常值就通过”）：
+
+1. 客户端每次授权生成随机 `client_nonce`，三步请求都带上。
+2. 服务端用 Ed25519 私钥对 `{kind, nonce, iat, exp, activation_code, machine_id, decision}` 签名，
+   响应中带 `proof: {key_id, payload, signature}`。
+3. 客户端用内置公钥验签，并核对 nonce、激活码、设备指纹、有效期；任一项不符即拒绝。
+4. License Token 也是 EdDSA 签名 JWT，客户端在本地离线验签并检查 `sub`（设备指纹）、`code`、`exp`，
+   激活证明里还绑定了 Token 的 SHA-256 摘要，换 Token 同样会被拒。
+
+签名私钥由 `APP_LICENSE_SIGNING_PRIVATE_KEY` 配置；未配置时从 `APP_LICENSE_TOKEN_SECRET` 派生（仅适合开发）。
+生成与查看公钥：
+
+```bash
+cd backend
+python scripts/license_keys.py generate   # 输出私钥与对应的客户端公钥
+python scripts/license_keys.py public     # 查看当前配置对应的公钥
+```
+
+生成后把 `SERVER_PUBLIC_KEY` 写入 `wechat-friend/src/wechat_friend/licensing.py` 并重新打包客户端；
+两边不一致时客户端会直接拒绝该服务端，不会静默降级。服务端对旧客户端保持兼容（`client_nonce`
+可省略、`proof` 是新增字段），但只有重新打包的新客户端才会真正校验签名。
 
 绑定规则：
 
@@ -307,6 +334,8 @@ npx astryx doctor --built src
 5. 解绑后的激活码可以绑定到另一台设备。原设备如需重新授权，应使用管理员签发的新激活码。
 6. 客户端启动时执行一次完整授权链路；每次点击「开始执行」前会再次向服务端复核。管理员解绑后，
    下一次开始执行会被拒绝；已经运行的流程不会被打断，但无法再发起新的执行。
+7. 激活码可设置有效期：永久、创建后 N 天、或指定时间到期。到期后状态查询返回 `expired`，
+   激活与登录复核均返回 `403`；已绑定设备不会自动解绑，但无法继续授权。
 
 设备在线判定：客户端激活、查询有效状态或登录校验成功后刷新 `last_seen_at`，默认 5 分钟内视为在线
 （`APP_ONLINE_THRESHOLD_SECONDS=300`）。
@@ -323,12 +352,15 @@ npx astryx doctor --built src
 | `GET` | `/admin/auth/me` | 当前管理员资料 |
 | `GET` | `/admin/dashboard` | 总览统计与最近 8 条授权动态 |
 | `GET` | `/admin/activation-codes` | 激活码列表，支持 `status` 与 `q` |
-| `POST` | `/admin/activation-codes` | 批量生成或自定义新增激活码 |
+| `POST` | `/admin/activation-codes` | 批量生成或自定义新增激活码，可设置有效期 |
 | `POST` | `/admin/activation-codes/{id}/status` | 停用或启用未绑定激活码，写入授权动态 |
 | `POST` | `/admin/activation-codes/{id}/allow-rebind` | 解除该激活码下原设备的重新绑定限制 |
 | `POST` | `/admin/activation-codes/{id}/unbind` | 手动解绑，可填写原因 |
 | `GET` | `/admin/devices` | 设备占线列表，支持 `status=online/offline` 与 `q` |
 | `POST` | `/admin/devices/{id}/allow-rebind` | 解除该设备的重新绑定限制 |
+
+激活码列表响应新增 `expires_at`（`null` 表示永久）与 `is_expired`；过期码在列表状态列显示「已过期」，
+前端提供「已过期」分段筛选。
 
 管理端除登录接口外均需要：
 
@@ -340,9 +372,12 @@ Authorization: Bearer <admin_access_token>
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/client/status` | 查询设备与激活码的当前绑定状态，可能返回 `revoked`、`disabled` |
-| `POST` | `/client/activate` | 首次绑定或刷新授权；被解绑设备重试同一码返回 `403` |
-| `POST` | `/client/login` | 登录前最终授权校验，需要 License Token |
+| `POST` | `/client/status` | 查询设备与激活码的当前绑定状态，可能返回 `revoked`、`disabled`、`expired`；响应含 `proof` |
+| `POST` | `/client/activate` | 首次绑定或刷新授权；被解绑或过期返回 `403`；响应含 `license_token` 与 `proof` |
+| `POST` | `/client/login` | 登录前最终授权校验，需要 License Token；响应含 `proof` |
+
+三个接口都接受可选的 `client_nonce`（16–128 字符），推荐必传：服务端会把随机数写进签名文档，
+客户端据此拒绝重放。`proof.payload.decision` 是签名过的结论，客户端应以它为准，顶层同名字段仅作展示。
 
 ### 新增激活码示例
 
@@ -350,12 +385,24 @@ Authorization: Bearer <admin_access_token>
 {
   "count": 5,
   "note": "华东区客户首批",
-  "custom_code": null
+  "custom_code": null,
+  "expiry_mode": "days",
+  "valid_days": 30
 }
 ```
 
 `count` 取值为 1–100；填写 `custom_code` 时只能创建 1 枚。自动生成的编码格式为
 `LIC-XXXX-XXXX-XXXX`，字符集排除了易混淆的 `I/O/0/1`。
+
+`expiry_mode` 三选一：
+
+- `permanent`：永久有效（默认，兼容旧请求）；
+- `days`：从创建时刻起 `valid_days` 天（1–3650）；
+- `date`：到 `expires_at` 指定的时间为止（ISO 8601，必须晚于当前时间；管理前端按所选日期的
+  本地 23:59:59 提交）。
+
+到期后客户端 `/client/status` 返回 `expired`，激活与登录接口返回 `403`；管理端列表通过
+`expires_at` 与 `is_expired` 展示和筛选。过期不会自动清除设备绑定，续期需签发新码或直接更新数据库。
 
 ### 客户端激活示例
 
@@ -364,11 +411,13 @@ Authorization: Bearer <admin_access_token>
   "activation_code": "LIC-ABCD-EFGH-JKLM",
   "machine_id": "WF-0123456789ABCDEF0123456789ABCDEF",
   "machine_name": "设计工作站 A",
-  "os_info": "Windows 11 10.0.26100 AMD64"
+  "os_info": "Windows 11 10.0.26100 AMD64",
+  "client_nonce": "mS7c0Yb1xQ4d9wZr3k8pL6vN2sT5jH0aE1gU4fI7oPc"
 }
 ```
 
-成功响应含 `license_token`、`expires_in`、`login_allowed: true` 和绑定时间。
+成功响应含 `license_token`、`expires_in`、`login_allowed: true`、绑定时间，以及签名文档 `proof`。
+完整的客户端校验实现见 `backend/examples/client_demo.py`。
 
 ## 环境变量
 
@@ -409,8 +458,11 @@ Authorization: Bearer <admin_access_token>
 | `APP_DATABASE_URL` | `mysql+aiomysql://activation_app:activation_app_password@127.0.0.1:3306/activation_service?charset=utf8mb4` | MySQL 异步连接；必须是 `mysql` 驱动 |
 | `APP_ADMIN_USERNAME` | `admin` | 首次启动创建的管理员账号 |
 | `APP_ADMIN_PASSWORD` | `Admin@12345` | 初始管理员密码（仅首次建库生效） |
-| `APP_JWT_SECRET` | 开发占位值 | 管理端 JWT 签名密钥 |
-| `APP_LICENSE_TOKEN_SECRET` | 开发占位值 | 客户端 License Token 独立签名密钥，不可与 JWT 相同 |
+| `APP_JWT_SECRET` | 开发占位值 | 管理端 JWT 签名密钥（HS256） |
+| `APP_LICENSE_TOKEN_SECRET` | 开发占位值 | License 签名密钥种子；未显式配置 `APP_LICENSE_SIGNING_PRIVATE_KEY` 时用它派生 Ed25519 密钥，不可与 JWT 相同 |
+| `APP_LICENSE_SIGNING_PRIVATE_KEY` | 空 | 授权证明与 License Token 的 Ed25519 私钥（32 字节种子，base64url）；留空则从上一行派生 |
+| `APP_LICENSE_SIGNING_KEY_ID` | `v1` | 签名密钥标识，客户端只接受与内置常量一致的 `key_id` |
+| `APP_LICENSE_PROOF_TTL_SECONDS` | `120` | 签名文档有效期（10–600 秒），过期后需重新请求 |
 | `APP_ADMIN_TOKEN_EXPIRE_MINUTES` | `120` | 管理端登录有效期（5–1440 分钟） |
 | `APP_LICENSE_TOKEN_EXPIRE_MINUTES` | `5` | 客户端授权凭证有效期（1–60 分钟） |
 | `APP_ONLINE_THRESHOLD_SECONDS` | `300` | 在线判定窗口（≥30 秒） |
@@ -429,7 +481,11 @@ Authorization: Bearer <admin_access_token>
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `WECHAT_FRIEND_LICENSE_URL` | `http://127.0.0.1:8000/api/v1` | 授权服务地址；首次输入后也会保存在用户配置中 |
+| `WECHAT_FRIEND_LICENSE_URL` | `http://127.0.0.1:8000/api/v1` | 仅开发构建生效的授权服务地址覆盖；release 构建忽略 |
+| `FIXED_SERVER_URL`（源码常量，非环境变量） | `http://127.0.0.1:8000/api/v1` | release 构建固定连接的授权服务地址，发布前改成正式 HTTPS 地址 |
+| `WECHAT_FRIEND_RELEASE` | 未设置 | 源码运行时设为 `1` 可模拟 release：固定内置地址、忽略 `WECHAT_FRIEND_LICENSE_URL` |
+| `WECHAT_FRIEND_DEV` | 未设置 | 打包后设为 `1` 可允许 `WECHAT_FRIEND_LICENSE_URL` 覆盖地址（界面仍无地址输入） |
+| `SERVER_PUBLIC_KEY`（源码常量，非环境变量） | 开发公钥 | 校验服务端 `proof` 的 Ed25519 公钥；必须与 `APP_LICENSE_SIGNING_PRIVATE_KEY` 配对，否则客户端拒绝该服务端 |
 
 ## 测试与质量检查
 
@@ -437,7 +493,7 @@ Authorization: Bearer <admin_access_token>
 `docker/mysql/init/01-test-databases.sh`（Compose 首次初始化）都会创建 `activation_service_test` 测试库。
 
 ```powershell
-# 后端：18 个测试（连接 MySQL 8.4）
+# 后端：27 个测试（连接 MySQL 8.4）
 cd backend
 $env:TEST_DATABASE_URL = "mysql+aiomysql://activation_app:activation_app_password@127.0.0.1:3306/activation_service_test?charset=utf8mb4"
 uv run pytest
@@ -473,6 +529,9 @@ uv run ruff format --check src tests
 - 解绑释放的激活码可绑定到另一台设备，原设备使用新激活码重新授权；
 - 统计与设备列表；
 - 客户端授权三步调用顺序、服务端错误、网络异常与设备指纹；
+- 激活码有效期：按天/指定日期/永久创建，过期后状态为 `expired`、激活与登录返回 403；
+- 授权响应 Ed25519 验签、nonce 回显、伪造服务端/篡改结论/重放/换 Token 均被拒绝；
+- License Token 本地验签：绑定设备或激活码不一致、过期时拒绝；
 - 客户端每次开始执行前的后台授权复核成功/失败路径；
 - 登录页、激活码列表筛选、新增弹窗；
 - Astryx 全站浏览器验证：登录、总览、激活码、设备页、新增激活码提交、设备解绑、解除设备限制、激活码停用/启用、明暗模式切换动画与刷新持久化、移动端布局；
@@ -483,8 +542,8 @@ uv run ruff format --check src tests
 ## 设计说明与生产注意事项
 
 - **数据库**：MySQL 8.4 + `utf8mb4`。`activation_codes.bound_device_id` 唯一索引保证一枚码最多绑定一台设备；
-  服务层在事务中先检查再条件更新，避免并发重复占用。应用启动时自动建表，生产环境如需版本化变更可在
-  `create_all` 之外接入 Alembic。
+  服务层在事务中先检查再条件更新，避免并发重复占用。应用启动时自动建表，并做一次轻量兼容迁移：
+  旧库缺少 `activation_codes.expires_at` 时自动补列。生产环境如需版本化变更可在 `create_all` 之外接入 Alembic。
 - **授权状态实时性**：客户端每次启动都会重新执行服务端授权链路，且在每次点击「开始执行」前再次
   执行完整复核（状态、激活刷新、登录放行），不依赖上次登录缓存。即使持有未过期的 License Token，
   `/client/login` 仍会重新读取当前绑定关系。管理员解绑会把「设备 + 激活码」写入
@@ -493,13 +552,18 @@ uv run ruff format --check src tests
   找到该设备并点击「解除限制」，或在 API 调用 `/admin/devices/{id}/allow-rebind`。解除后原设备才能重新绑定。
 - **客户端门禁**：`wechat-friend` 在创建 `MainWindow` 之前显示授权窗口；失败、取消或网络不可用时不会
   进入主程序。执行入口也有独立复核线程，授权失效时不会创建 `FlowWorker`。许可证 Token 不写入磁盘。
+  三步响应都必须通过 Ed25519 验签，并核对 nonce、激活码、设备指纹与有效期；License Token 还会在本地
+  离线验签，确认 `sub` 是本机、`code` 是本次输入的激活码且未过期。伪造服务端、反向代理重放或替换
+  Token 都会在进入主程序前被拒绝。
 - **激活码存储**：为了支持管理员再次展示与复制，激活码以可逆明文存储。若业务不要求回显，可改为只存
   哈希并仅在创建成功时展示一次。生产环境应配合数据库访问控制、审计和备份加密。
 - **安全加固建议**：修改所有默认密码和密钥、限制 CORS 来源、在反向代理层启用 HTTPS、为登录接口增加
   限流/锁定策略、限制 MySQL 账号权限。生产环境（`APP_ENVIRONMENT=production`）若仍使用默认管理员密码、
-  默认 JWT 密钥或默认 License 密钥，应用会拒绝启动。本项目未包含多管理员 RBAC、租户隔离或邮件通知。
+  默认 JWT 密钥或默认 License 密钥，应用会拒绝启动。部署自定义签名密钥后，必须把对应公钥同步进客户端
+  并重新打包，否则客户端会拒绝所有授权响应。本项目未包含多管理员 RBAC、租户隔离或邮件通知。
 - **仍需关注的风险**：激活码为支持后台回显而明文存储；`machine_id` 由客户端上报，无法抵御被完全控制的
-  客户端伪造；登录与激活接口尚未内置限流。高安全场景应增加服务端设备证明、接口限流和数据库字段加密。
+  客户端伪造（攻击者改客户端代码绕过本地验签，始终是纯客户端方案的边界）；登录与激活接口尚未内置限流。
+  高安全场景应增加服务端设备证明、接口限流、代码混淆/完整性校验和数据库字段加密。
 
 ### 容器与部署
 
@@ -513,6 +577,7 @@ uv run ruff format --check src tests
   避免长期运行写满磁盘；集中式日志可改接 fluentd/loki 驱动。
 - **数据**：只有 `mysql_data` 是持久卷；重建应用镜像不动数据，`down -v` 才会清空。
   修改 `MYSQL_*`、初始化脚本或管理员密码后，需要 `down -v` 重新初始化。
-- **生产清单**：改掉 `MYSQL_ROOT_PASSWORD`、`MYSQL_PASSWORD`、`APP_ADMIN_PASSWORD` 与两个密钥；
+- **生产清单**：改掉 `MYSQL_ROOT_PASSWORD`、`MYSQL_PASSWORD`、`APP_ADMIN_PASSWORD` 与 JWT/License 密钥；
+  配置 `APP_LICENSE_SIGNING_PRIVATE_KEY` 并把公钥同步进客户端后重新打包；
   设 `APP_ENVIRONMENT=production`；按实际域名收紧 `APP_CORS_ORIGINS`；`MYSQL_CREATE_TEST_DATABASE=false`；
   外层启用 HTTPS；为登录/激活接口加限流；定期 `mysqldump` 备份。

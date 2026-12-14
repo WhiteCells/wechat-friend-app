@@ -4,7 +4,8 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
 from fastapi import Request
-from sqlalchemy.engine import make_url
+from sqlalchemy import inspect, text
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -20,6 +21,17 @@ def utcnow() -> datetime:
 
 class Base(DeclarativeBase):
     pass
+
+
+def _ensure_activation_code_columns(connection: Connection) -> None:
+    """轻量兼容迁移：为已存在的库补上后加的列（当前仅 expires_at）。"""
+
+    inspector = inspect(connection)
+    if "activation_codes" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("activation_codes")}
+    if "expires_at" not in columns:
+        connection.execute(text("ALTER TABLE activation_codes ADD COLUMN expires_at DATETIME NULL"))
 
 
 class Database:
@@ -52,6 +64,7 @@ class Database:
 
         async with self.engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
+            await connection.run_sync(_ensure_activation_code_columns)
 
     async def dispose(self) -> None:
         await self.engine.dispose()

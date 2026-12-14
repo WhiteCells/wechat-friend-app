@@ -157,6 +157,10 @@ async def create_codes(
         count=payload.count,
         note=payload.note,
         custom_code=payload.custom_code,
+        now=now,
+        expiry_mode=payload.expiry_mode,
+        valid_days=payload.valid_days,
+        expires_at=payload.expires_at,
     )
     return CreatedCodesResponse(
         items=[activation_code_read(code, now=now, threshold_seconds=threshold) for code in codes],

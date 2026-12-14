@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
@@ -35,7 +35,25 @@ async def create_activation_codes(
     count: int,
     note: str | None,
     custom_code: str | None,
+    now: datetime,
+    expiry_mode: str = "permanent",
+    valid_days: int | None = None,
+    expires_at: datetime | None = None,
 ) -> list[ActivationCode]:
+    if expiry_mode == "days":
+        if valid_days is None:
+            raise ActivationConflictError("按天数过期时必须填写有效天数")
+        resolved_expiry: datetime | None = now + timedelta(days=valid_days)
+    elif expiry_mode == "date":
+        if expires_at is None:
+            raise ActivationConflictError("指定日期过期时必须选择到期时间")
+        resolved_expiry = (
+            expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=UTC)
+        ).astimezone(UTC)
+        if resolved_expiry <= now:
+            raise ActivationConflictError("到期时间必须晚于当前时间")
+    else:
+        resolved_expiry = None
     if custom_code:
         existing = await session.scalar(
             select(ActivationCode.id).where(ActivationCode.code == custom_code)
@@ -52,7 +70,9 @@ async def create_activation_codes(
                 generated.add(candidate)
         code_values = list(generated)
 
-    codes = [ActivationCode(code=value, note=note) for value in code_values]
+    codes = [
+        ActivationCode(code=value, note=note, expires_at=resolved_expiry) for value in code_values
+    ]
     session.add_all(codes)
     try:
         await session.commit()
@@ -83,7 +103,7 @@ async def set_activation_code_status(
         .options(selectinload(ActivationCode.bound_device))
     )
     if code is None:
-        raise ActivationNotFoundError("激活码不存在")
+        raise ActivationNotFoundError("未找到该激活码")
     if code.bound_device_id is not None:
         raise ActivationConflictError("该激活码已绑定设备，请先解绑后再停用")
 
@@ -177,7 +197,7 @@ async def allow_code_rebind(
         .options(selectinload(ActivationCode.bound_device))
     )
     if code is None:
-        raise ActivationNotFoundError("激活码不存在")
+        raise ActivationNotFoundError("未找到该激活码")
 
     revoked_count = (
         await session.scalar(

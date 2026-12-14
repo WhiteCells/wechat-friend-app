@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import hashlib
+
 from fastapi import APIRouter, Request
 
 from app.core.security import create_license_token
+from app.core.signing import LicenseSigner
 from app.database import utcnow
 from app.dependencies import LicensePayloadDep, SessionDep
 from app.schemas import (
     ActivationSuccessResponse,
     ClientActivateRequest,
+    ClientLoginRequest,
     ClientLoginResponse,
     ClientStatusRequest,
     ClientStatusResponse,
+    LicenseProof,
 )
 from app.services.activation import (
     activate_machine,
@@ -20,6 +25,10 @@ from app.services.activation import (
 from app.services.errors import ActivationForbiddenError
 
 router = APIRouter(prefix="/client", tags=["客户端授权"])
+
+
+def _signer(request: Request) -> LicenseSigner:
+    return request.app.state.signing
 
 
 @router.post(
@@ -33,6 +42,7 @@ async def activate(
     session: SessionDep,
 ) -> ActivationSuccessResponse:
     settings = request.app.state.settings
+    signer = _signer(request)
     outcome = await activate_machine(
         session,
         activation_code=payload.activation_code,
@@ -46,6 +56,22 @@ async def activate(
         code_id=outcome.code_id,
         code_value=outcome.activation_code,
         settings=settings,
+        signer=signer,
+    )
+    proof = signer.build_proof(
+        kind="activate",
+        nonce=payload.client_nonce,
+        activation_code=outcome.activation_code,
+        machine_id=outcome.machine_id,
+        decision={
+            "status": "active",
+            "machine_name": outcome.machine_name,
+            "bound_at": outcome.bound_at.isoformat(),
+            "expires_in": expires_in,
+            "login_allowed": True,
+            "license_token_sha256": hashlib.sha256(license_token.encode("utf-8")).hexdigest(),
+        },
+        ttl_seconds=settings.license_proof_ttl_seconds,
     )
     return ActivationSuccessResponse(
         activation_code=outcome.activation_code,
@@ -54,6 +80,7 @@ async def activate(
         bound_at=outcome.bound_at,
         license_token=license_token,
         expires_in=expires_in,
+        proof=LicenseProof(**proof),
     )
 
 
@@ -64,13 +91,28 @@ async def activate(
 )
 async def status(
     payload: ClientStatusRequest,
+    request: Request,
     session: SessionDep,
 ) -> ClientStatusResponse:
+    settings = request.app.state.settings
+    signer = _signer(request)
     state = await get_activation_state(
         session,
         activation_code=payload.activation_code,
         machine_id=payload.machine_id,
         now=utcnow(),
+    )
+    proof = signer.build_proof(
+        kind="status",
+        nonce=payload.client_nonce,
+        activation_code=payload.activation_code,
+        machine_id=payload.machine_id,
+        decision={
+            "status": state.status,
+            "is_active": state.is_active,
+            "message": state.message,
+        },
+        ttl_seconds=settings.license_proof_ttl_seconds,
     )
     return ClientStatusResponse(
         activation_code=payload.activation_code,
@@ -78,6 +120,7 @@ async def status(
         status=state.status,
         is_active=state.is_active,
         message=state.message,
+        proof=LicenseProof(**proof),
     )
 
 
@@ -88,10 +131,14 @@ async def status(
 )
 async def login(
     payload: LicensePayloadDep,
+    request: Request,
     session: SessionDep,
+    body: ClientLoginRequest | None = None,
 ) -> ClientLoginResponse:
     """This is the gate the client calls immediately before its own login."""
 
+    settings = request.app.state.settings
+    signer = _signer(request)
     try:
         code_id = int(payload["code_id"])
         machine_id = str(payload["sub"])
@@ -104,9 +151,25 @@ async def login(
         machine_id=machine_id,
         now=utcnow(),
     )
+    server_time = utcnow()
+    proof = signer.build_proof(
+        kind="login",
+        nonce=body.client_nonce if body is not None else None,
+        activation_code=outcome.activation_code,
+        machine_id=outcome.machine_id,
+        decision={
+            "login_allowed": True,
+            "machine_id": outcome.machine_id,
+            "machine_name": outcome.machine_name,
+            "activation_code": outcome.activation_code,
+            "server_time": server_time.isoformat(),
+        },
+        ttl_seconds=settings.license_proof_ttl_seconds,
+    )
     return ClientLoginResponse(
         machine_id=outcome.machine_id,
         machine_name=outcome.machine_name,
         activation_code=outcome.activation_code,
-        server_time=utcnow(),
+        server_time=server_time,
+        proof=LicenseProof(**proof),
     )

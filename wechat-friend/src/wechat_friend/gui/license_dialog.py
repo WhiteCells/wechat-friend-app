@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QSettings, Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QColor, QGuiApplication, QPalette
+from PySide6.QtGui import QCloseEvent, QColor, QGuiApplication, QPainter, QPalette, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -12,14 +13,33 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
-    QToolButton,
     QVBoxLayout,
-    QWidget,
 )
 
-from ..licensing import LicenseSession, default_server_url, machine_fingerprint
+from ..config import APP_ICON_PATH
+from ..licensing import LicenseSession, machine_fingerprint, resolve_server_url
 from .license_worker import LicenseCheckWorker
 from .theme.typography import apply_mono
+
+BRAND_ICON_SIZE = 56
+
+
+def _brand_pixmap(size: int) -> QPixmap | None:
+    """把应用图标渲染成高清位图；SVG 不可用时返回 None 由文字兜底。"""
+
+    renderer = QSvgRenderer(str(APP_ICON_PATH))
+    if not renderer.isValid():
+        return None
+    ratio = 2
+    pixmap = QPixmap(size * ratio, size * ratio)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    try:
+        renderer.render(painter)
+    finally:
+        painter.end()
+    pixmap.setDevicePixelRatio(ratio)
+    return pixmap
 
 
 class LicenseDialog(QDialog):
@@ -35,6 +55,8 @@ class LicenseDialog(QDialog):
         self._drag_offset: QPoint | None = None
         self._settings = QSettings("wechat-friend", "wechat-friend")
         self._machine_id = machine_fingerprint()
+        self._saved_code = ""
+        self._last_checked_code = ""
 
         self.setObjectName("licenseDialog")
         self.setWindowTitle("wechat-friend · 设备授权")
@@ -42,7 +64,7 @@ class LicenseDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setModal(True)
-        self.setFixedWidth(620)
+        self.setFixedWidth(500)
         self.setSizeGripEnabled(False)
         self._build_ui()
         self._apply_shadow()
@@ -64,44 +86,49 @@ class LicenseDialog(QDialog):
         outer.addWidget(self.window_surface)
 
         root = QVBoxLayout(self.window_surface)
-        root.setContentsMargins(50, 30, 50, 30)
+        root.setContentsMargins(32, 24, 32, 24)
         root.setSpacing(0)
 
-        brand_row = QHBoxLayout()
-        brand_row.setSpacing(10)
-        brand_mark = QLabel("W")
-        brand_mark.setObjectName("licenseBrandMark")
-        brand_mark.setFixedSize(36, 36)
-        brand_mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        brand_row.addWidget(brand_mark)
+        header = QVBoxLayout()
+        header.setContentsMargins(0, 2, 0, 0)
+        header.setSpacing(0)
 
-        brand_text = QVBoxLayout()
-        brand_text.setSpacing(0)
+        brand_icon = QLabel()
+        brand_icon.setObjectName("licenseBrandIcon")
+        brand_icon.setFixedSize(BRAND_ICON_SIZE, BRAND_ICON_SIZE)
+        brand_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pixmap = _brand_pixmap(BRAND_ICON_SIZE)
+        if pixmap is not None:
+            brand_icon.setPixmap(pixmap)
+        else:
+            brand_icon.setObjectName("licenseBrandMark")
+            brand_icon.setText("W")
+        header.addWidget(brand_icon, 0, Qt.AlignmentFlag.AlignHCenter)
+        header.addSpacing(10)
+
         brand_name = QLabel("wechat-friend")
         brand_name.setObjectName("licenseBrandName")
-        brand_meta = QLabel("设备授权 · 启动校验")
+        brand_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header.addWidget(brand_name, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        brand_meta = QLabel("设备授权")
         brand_meta.setObjectName("licenseBrandMeta")
-        brand_text.addWidget(brand_name)
-        brand_text.addWidget(brand_meta)
-        brand_row.addLayout(brand_text)
-        brand_row.addStretch(1)
-        root.addLayout(brand_row)
-        root.addSpacing(16)
+        brand_meta.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header.addWidget(brand_meta, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        root.addLayout(header)
+        root.addSpacing(18)
 
         self.card = QFrame()
         self.card.setObjectName("licenseCard")
         self.card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(28, 26, 28, 24)
-        card_layout.setSpacing(14)
+        card_layout.setContentsMargins(20, 22, 20, 20)
+        card_layout.setSpacing(12)
 
         heading = QLabel("激活此设备")
         heading.setObjectName("licenseHeading")
-        subtitle = QLabel("输入管理员签发的激活码，完成一机一码绑定。")
-        subtitle.setObjectName("licenseSubtitle")
-        subtitle.setWordWrap(True)
         card_layout.addWidget(heading)
-        card_layout.addWidget(subtitle)
 
         status_bar = QFrame()
         status_bar.setObjectName("licenseStatusBar")
@@ -125,7 +152,7 @@ class LicenseDialog(QDialog):
         code_label = QLabel("激活码")
         code_label.setObjectName("licenseFieldLabel")
         self.code_input = QLineEdit()
-        self.code_input.setPlaceholderText("例如：LIC-ABCD-EFGH-JKLM")
+        self.code_input.setPlaceholderText("请输入管理员签发的激活码")
         self.code_input.setClearButtonEnabled(True)
         self.code_input.setMinimumHeight(38)
         self.code_input.setAccessibleName("激活码")
@@ -133,33 +160,6 @@ class LicenseDialog(QDialog):
         code_group.addWidget(code_label)
         code_group.addWidget(self.code_input)
         card_layout.addLayout(code_group)
-
-        advanced_row = QHBoxLayout()
-        advanced_row.setSpacing(0)
-        advanced_row.addStretch(1)
-        self.server_toggle = QToolButton()
-        self.server_toggle.setObjectName("licenseAdvanced")
-        self.server_toggle.setText("高级设置")
-        self.server_toggle.setCheckable(True)
-        self.server_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.server_toggle.toggled.connect(self._toggle_advanced)
-        advanced_row.addWidget(self.server_toggle)
-        card_layout.addLayout(advanced_row)
-
-        self.server_container = QWidget()
-        server_layout = QVBoxLayout(self.server_container)
-        server_layout.setContentsMargins(0, 0, 0, 0)
-        server_layout.setSpacing(6)
-        server_label = QLabel("授权服务地址")
-        server_label.setObjectName("licenseFieldLabel")
-        self.server_input = QLineEdit()
-        self.server_input.setPlaceholderText("http://127.0.0.1:8000/api/v1")
-        self.server_input.setAccessibleName("授权服务地址")
-        self.server_input.returnPressed.connect(self._submit)
-        server_layout.addWidget(server_label)
-        server_layout.addWidget(self.server_input)
-        self.server_container.hide()
-        card_layout.addWidget(self.server_container)
 
         device_card = QFrame()
         device_card.setObjectName("licenseDeviceCard")
@@ -178,6 +178,7 @@ class LicenseDialog(QDialog):
         self._copy_button.setObjectName("licenseCopyButton")
         self._copy_button.setFixedHeight(24)
         self._copy_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._copy_button.setToolTip("复制设备指纹")
         self._copy_button.clicked.connect(self._copy_machine_id)
         device_head.addWidget(self._copy_button)
         device_layout.addLayout(device_head)
@@ -187,20 +188,11 @@ class LicenseDialog(QDialog):
         self.machine_input.setReadOnly(True)
         self.machine_input.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.machine_input.setAccessibleName("本机设备指纹")
+        # 纯展示：悬停不改变光标、不弹提示，也不响应点击。
+        self.machine_input.setCursor(Qt.CursorShape.ArrowCursor)
         apply_mono(self.machine_input)
         device_layout.addWidget(self.machine_input)
-
-        device_hint = QLabel("仅用于一机一码绑定，不包含可还原的个人信息。")
-        device_hint.setObjectName("licenseDeviceHint")
-        device_hint.setWordWrap(True)
-        device_layout.addWidget(device_hint)
         card_layout.addWidget(device_card)
-
-        self.error_label = QLabel()
-        self.error_label.setObjectName("licenseError")
-        self.error_label.setWordWrap(True)
-        self.error_label.hide()
-        card_layout.addWidget(self.error_label)
 
         divider = QFrame()
         divider.setObjectName("licenseDivider")
@@ -209,10 +201,6 @@ class LicenseDialog(QDialog):
 
         footer = QHBoxLayout()
         footer.setSpacing(8)
-        footer_note = QLabel("启动及每次执行前自动复核")
-        footer_note.setObjectName("licenseFooterNote")
-        footer_note.setWordWrap(True)
-        footer.addWidget(footer_note)
         footer.addStretch(1)
 
         self.exit_button = QPushButton("取消")
@@ -240,25 +228,15 @@ class LicenseDialog(QDialog):
         shadow.setColor(QColor(0, 0, 0, 80 if is_dark else 30))
         self.card.setGraphicsEffect(shadow)
 
-    def _toggle_advanced(self, checked: bool) -> None:
-        self.server_container.setVisible(checked)
-        self.server_toggle.setText("收起高级设置" if checked else "高级设置")
-        self.adjustSize()
-
     def _load_settings(self) -> None:
-        code = str(self._settings.value("license/code", "") or "").strip()
-        server_url = str(self._settings.value("license/server_url", default_server_url()) or "").strip()
-        self.code_input.setText(code)
-        self.server_input.setText(server_url or default_server_url())
-
-        default_url = default_server_url().rstrip("/")
-        has_custom_server = bool(server_url) and server_url.rstrip("/") != default_url
-        self.server_toggle.setChecked(has_custom_server)
-        self.server_container.setVisible(has_custom_server)
-        self.server_toggle.setText("收起高级设置" if has_custom_server else "高级设置")
-
-        if code:
-            self._set_status("检测到已保存的设备授权，正在重新校验…", "busy")
+        # 已授权过的设备在下次启动时静默复用保存的激活码，输入框仍保持空白；
+        # 校验失败时才把该码放进输入框，方便用户修改。
+        self._saved_code = str(self._settings.value("license/code", "") or "").strip().upper()
+        self.code_input.clear()
+        if self._saved_code and self._auto_check:
+            self._set_status("检测到已保存的激活码，正在验证…", "busy")
+        elif self._saved_code:
+            self._set_status("已保存激活码，点击验证即可", "idle")
         else:
             self._set_status("输入激活码后开始验证", "idle")
 
@@ -278,30 +256,31 @@ class LicenseDialog(QDialog):
     # ------------------------------------------------------------------
 
     def _submit(self) -> None:
+        code = self.code_input.text().strip().upper()
+        self.code_input.setText(code)
+        self._start_check(code)
+
+    def _check_saved(self) -> None:
+        # 用户若在自动校验前开始输入或已关闭窗口，则不再自动提交。
+        if not self.isVisible() or not self._saved_code or self.code_input.text().strip():
+            return
+        self._start_check(self._saved_code)
+
+    def _start_check(self, code: str) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
 
-        code = self.code_input.text().strip().upper()
-        server_url = self.server_input.text().strip().rstrip("/")
-        self.code_input.setText(code)
-        self.server_input.setText(server_url)
-        self.error_label.hide()
-        self.error_label.clear()
-
+        code = code.strip().upper()
         if not code:
-            self._show_error("请输入激活码")
+            self._set_status("请输入激活码", "error")
             self.code_input.setFocus()
             return
-        if not server_url:
-            self.server_toggle.setChecked(True)
-            self._show_error("请输入授权服务地址")
-            self.server_input.setFocus()
-            return
 
+        self._last_checked_code = code
         self._set_busy(True)
         self._set_status("正在向服务端确认授权…", "busy")
         self._worker = LicenseCheckWorker(
-            server_url=server_url,
+            server_url=resolve_server_url(),
             activation_code=code,
             parent=self,
         )
@@ -312,8 +291,6 @@ class LicenseDialog(QDialog):
 
     def _set_busy(self, busy: bool) -> None:
         self.code_input.setEnabled(not busy)
-        self.server_input.setEnabled(not busy)
-        self.server_toggle.setEnabled(not busy)
         self.submit_button.setEnabled(not busy)
         self.exit_button.setEnabled(not busy)
         self._copy_button.setEnabled(not busy)
@@ -322,8 +299,9 @@ class LicenseDialog(QDialog):
 
     def _on_success(self, session: LicenseSession) -> None:
         self.session = session
-        self._settings.setValue("license/code", self.code_input.text().strip().upper())
-        self._settings.setValue("license/server_url", self.server_input.text().strip())
+        code = self._last_checked_code or self.code_input.text().strip().upper()
+        self._saved_code = code
+        self._settings.setValue("license/code", code)
         self._settings.sync()
         self._set_status("授权通过，正在进入客户端", "success")
         self._set_busy(False)
@@ -331,8 +309,10 @@ class LicenseDialog(QDialog):
 
     def _on_failure(self, message: str) -> None:
         self._set_busy(False)
-        self._set_status("授权未通过", "error")
-        self._show_error(message)
+        self._set_status(f"授权未通过：{message}" if message else "授权未通过", "error")
+        # 自动校验失败时把尝试过的激活码放进输入框，方便核对或替换。
+        if not self.code_input.text().strip() and self._last_checked_code:
+            self.code_input.setText(self._last_checked_code)
         self.code_input.setFocus()
         self.code_input.selectAll()
 
@@ -341,11 +321,6 @@ class LicenseDialog(QDialog):
         self._worker = None
         if worker is not None:
             worker.deleteLater()
-
-    def _show_error(self, message: str) -> None:
-        self.error_label.setText(message)
-        self.error_label.show()
-        self.adjustSize()
 
     # ------------------------------------------------------------------
     # 窗口行为
@@ -359,9 +334,9 @@ class LicenseDialog(QDialog):
                 available = screen.availableGeometry()
                 self.move(available.center() - self.rect().center())
             self._centered = True
-        if self._auto_check and not self._auto_check_started and self.code_input.text().strip():
+        if self._auto_check and not self._auto_check_started and self._saved_code:
             self._auto_check_started = True
-            QTimer.singleShot(250, self._submit)
+            QTimer.singleShot(250, self._check_saved)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         if event.button() == Qt.MouseButton.LeftButton:

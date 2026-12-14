@@ -126,6 +126,8 @@ def pyinstaller_command(*, onefile: bool, console: bool) -> list[str]:
         "uiautomation",
         "--collect-all",
         "comtypes",
+        "--collect-all",
+        "cryptography",
         "--exclude-module",
         "onnxruntime.tools",
         "--exclude-module",

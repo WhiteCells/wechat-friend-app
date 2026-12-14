@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Literal
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -120,6 +120,8 @@ class ActivationCodeRead(BaseModel):
     status: Literal["available", "bound", "disabled"]
     note: str | None
     bound_at: datetime | None
+    expires_at: datetime | None
+    is_expired: bool
     created_at: datetime
     bound_device: DeviceBrief | None
     revoked_devices: list[RevokedDeviceRead]
@@ -141,6 +143,9 @@ class ActivationCodeCreateRequest(BaseModel):
     count: int = Field(default=1, ge=1, le=100)
     note: str | None = Field(default=None, max_length=200)
     custom_code: str | None = Field(default=None, min_length=4, max_length=64)
+    expiry_mode: Literal["permanent", "days", "date"] = "permanent"
+    valid_days: int | None = Field(default=None, ge=1, le=3650)
+    expires_at: datetime | None = None
 
     @field_validator("note", "custom_code")
     @classmethod
@@ -161,10 +166,34 @@ class ActivationCodeCreateRequest(BaseModel):
             raise ValueError("自定义激活码只能包含英文字母、数字和连字符")
         return normalized
 
+    @field_validator("expires_at")
+    @classmethod
+    def normalize_expires_at(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
     @model_validator(mode="after")
     def validate_custom_code_count(self) -> ActivationCodeCreateRequest:
         if self.custom_code and self.count != 1:
             raise ValueError("使用自定义激活码时，创建数量必须为 1")
+        return self
+
+    @model_validator(mode="after")
+    def validate_expiry(self) -> ActivationCodeCreateRequest:
+        if self.expiry_mode == "days":
+            if self.valid_days is None:
+                raise ValueError("按天数过期时必须填写有效天数")
+            self.expires_at = None
+        elif self.expiry_mode == "date":
+            if self.expires_at is None:
+                raise ValueError("指定日期过期时必须选择到期时间")
+            self.valid_days = None
+        else:
+            self.valid_days = None
+            self.expires_at = None
         return self
 
 
@@ -199,7 +228,29 @@ class UnbindResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class ClientActivateRequest(BaseModel):
+class LicenseProof(BaseModel):
+    """服务端对本次授权结论的 Ed25519 签名文档。"""
+
+    key_id: str
+    payload: dict[str, Any]
+    signature: str
+
+
+class ClientNonceMixin(BaseModel):
+    """客户端每次请求生成的随机数，服务端把它写入签名文档以阻止重放。"""
+
+    client_nonce: str | None = Field(default=None, min_length=16, max_length=128)
+
+    @field_validator("client_nonce")
+    @classmethod
+    def strip_nonce(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
+class ClientActivateRequest(ClientNonceMixin):
     activation_code: str = Field(min_length=1, max_length=64)
     machine_id: str = Field(min_length=3, max_length=128)
     machine_name: str = Field(min_length=1, max_length=128)
@@ -227,7 +278,7 @@ class ClientActivateRequest(BaseModel):
         return stripped or None
 
 
-class ClientStatusRequest(BaseModel):
+class ClientStatusRequest(ClientNonceMixin):
     activation_code: str = Field(min_length=1, max_length=64)
     machine_id: str = Field(min_length=3, max_length=128)
 
@@ -242,6 +293,10 @@ class ClientStatusRequest(BaseModel):
         return value.strip()
 
 
+class ClientLoginRequest(ClientNonceMixin):
+    pass
+
+
 class ClientStatusResponse(BaseModel):
     activation_code: str
     machine_id: str
@@ -252,9 +307,11 @@ class ClientStatusResponse(BaseModel):
         "machine_has_other_code",
         "revoked",
         "disabled",
+        "expired",
     ]
     is_active: bool
     message: str
+    proof: LicenseProof
 
 
 class ActivationSuccessResponse(BaseModel):
@@ -267,6 +324,7 @@ class ActivationSuccessResponse(BaseModel):
     token_type: Literal["bearer"] = "bearer"
     expires_in: int
     login_allowed: Literal[True] = True
+    proof: LicenseProof
 
 
 class ClientLoginResponse(BaseModel):
@@ -275,3 +333,4 @@ class ClientLoginResponse(BaseModel):
     machine_name: str
     activation_code: str
     server_time: datetime
+    proof: LicenseProof

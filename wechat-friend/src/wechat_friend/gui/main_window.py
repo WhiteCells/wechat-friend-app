@@ -59,7 +59,7 @@ from ..flow import (
     options_for_phone,
     render_custom_text,
 )
-from ..licensing import LicenseSession, default_server_url
+from ..licensing import LicenseSession, resolve_server_url
 from ..ocr import PhoneNumber
 from ..ocr_batch import ImageOutcome
 from ..vision import format_matches
@@ -980,7 +980,7 @@ class MainWindow(QMainWindow):
 
         settings = self._settings()
         activation_code = str(settings.value("license/code", "") or "").strip()
-        server_url = str(settings.value("license/server_url", default_server_url()) or "").strip()
+        server_url = resolve_server_url()
         if not activation_code:
             MessageDialog.show_warning(
                 self,
@@ -988,8 +988,6 @@ class MainWindow(QMainWindow):
                 "未找到本地激活码，请重新启动客户端完成设备激活。",
             )
             return
-        if not server_url:
-            server_url = default_server_url()
 
         self.start_button.setEnabled(False)
         self._set_status("正在向服务端复核设备授权…")
